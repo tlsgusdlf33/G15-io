@@ -1,8 +1,8 @@
 name: build-g15
 # 공개 G15-io 저장소에는 이 빌드 워크플로 하나만 둔다.
 # (예외: 강제 업데이트용 app-config.json, 개인정보처리방침 privacy.html, gh-pages 번들)
-# 고정 업로드 키는 공개 저장소 Actions Secrets(ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD)로만 복원한다.
-# 키스토어·비밀번호를 비공개 저장소에 커밋하지 않는다. secret 등록은 사용자가 직접 하며, 등록 전에는 실행하지 않는다.
+# 고정 업로드 키는 비공개 G15 저장소 signing/에 보관한다(기존 앱 구조).
+# 공개 G15-io에는 앱 토큰 G15_TOKEN 1개만 두고, 토큰으로 비공개 소스와 서명 키를 받아 빌드한다.
 # 비공개 G15 소스를 G15_TOKEN으로 가져와 빌드하고, 결과를 비공개 릴리스 최신본으로 되돌린 뒤
 # 공개 아티팩트·이전 실행 기록을 삭제한다. 워크플로 자체와 app-config/privacy/gh-pages는 삭제하지 않는다.
 on:
@@ -22,9 +22,12 @@ jobs:
           path: src
       - name: Security check
         run: |
-          if find src -iname '*.jks' -o -iname '*.keystore' -o -iname '*password*' -o -iname '*.pem' | grep .; then
-            echo "secret-bearing file found in source"; exit 1
+          # 서명 키는 비공개 저장소 signing/에만 있어야 한다. 그 밖의 위치에 있으면 실패.
+          if find src -path src/signing -prune -o \( -iname '*.jks' -o -iname '*.jks.b64' -o -iname '*.keystore' -o -iname '*password*' -o -iname '*.pem' \) -print | grep .; then
+            echo "secret-bearing file found outside signing/"; exit 1
           fi
+          test -f src/signing/upload.jks.b64 || { echo "::error::signing/upload.jks.b64가 없습니다"; exit 1; }
+          test -f src/signing/keystore-password.txt || { echo "::error::signing/keystore-password.txt가 없습니다"; exit 1; }
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -40,15 +43,13 @@ jobs:
           unzip -q /tmp/gradle.zip -d /tmp
           echo "/tmp/gradle-8.9/bin" >> "$GITHUB_PATH"
       - name: Prepare fixed signing key
-        env:
-          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KS_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          if [ -z "$KS_B64" ] || [ -z "$KS_PW" ]; then
-            echo "::error::고정 업로드 키 시크릿(ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD)이 없습니다. 빌드마다 키가 바뀌는 임시 키는 사용하지 않습니다."
-            exit 1
-          fi
-          echo "$KS_B64" | base64 -d > /tmp/upload.jks
+          # 비공개 저장소 signing/의 고정 키를 러너 임시 위치에만 복원한다. 값은 로그에 출력하지 않는다.
+          base64 -d src/signing/upload.jks.b64 > /tmp/upload.jks
+          KS_PW="$(tr -d '
+' < src/signing/keystore-password.txt)"
+          if [ -z "$KS_PW" ]; then echo "::error::서명 키 비밀번호가 비어 있습니다"; exit 1; fi
+          echo "::add-mask::$KS_PW"
           echo "ANDROID_KEYSTORE_PATH=/tmp/upload.jks" >> "$GITHUB_ENV"
           echo "ANDROID_KEYSTORE_PASSWORD=$KS_PW" >> "$GITHUB_ENV"
           echo "ANDROID_KEY_PASSWORD=$KS_PW" >> "$GITHUB_ENV"
